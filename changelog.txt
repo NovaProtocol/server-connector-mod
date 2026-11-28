@@ -2,14 +2,17 @@
 Version: 0.41.3
 Date: 2026-11-28
   Added:
-    - research_levels(offset, limit): every level-based technology on this server and the level
-      it is at. research_state only ever reported the *researched* list, and an infinite
-      research is advanced rather than finished, so it is in that list never -- which is how
-      one planet's levels stayed on that planet and drifted twenty levels ahead of the rest.
-    - apply_research accepts `levels`, a map of technology to level. A level is raised and
-      never lowered: the fleet keeps the highest any server earned, and a write to a level
-      also sets the technology's enabled flag, so a technology this server has not unlocked
-      is skipped rather than forced open.
+    - research events carry the technology's level, and a new reconcile runs once a second,
+      sending one technology's level to the manager on a rotation. The ledger keeps the highest
+      level any planet has reached and raises the ones behind it: the event is the fast path, the
+      rotation heals a datagram that was dropped, and the whole tree is covered in about as many
+      seconds as there are level-based technologies.
+    - apply_research accepts `levels`, a map of technology to level. A level is raised and never
+      lowered, and a technology this server has not unlocked is skipped rather than forced open.
+  Changed:
+    - The research in progress is no longer written by the manager. Each planet researches what
+      it likes; the fleet shares the levels it has earned, and the gather/apply of a `current`
+      research is gone from this mod's own behaviour.
 ---------------------------------------------------------------------------------------------------
 Version: 0.41.2
 Date: 2026-11-14
