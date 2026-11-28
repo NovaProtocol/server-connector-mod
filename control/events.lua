@@ -125,6 +125,13 @@ every(18000, "the demand audit", when_multi(function() demand.queue("audit") end
 -- Research progress is pushed over UDP only when it moved, once a second.
 every(60, "outbound research", when_multi(outbound.tick_research))
 
+-- One technology's level, once a second, walking the tree.
+--
+-- The finished-research event is the fast path and it is a datagram, so one dropped push
+-- leaves two planets disagreeing with only the ledger knowing. This is the heal: it walks
+-- one technology per second and lets the ledger settle who is ahead.
+every(60, "the research reconcile", when_multi(research.reconcile))
+
 -- The server window's live rows: players, speed and version, once a second.
 every(60, "the heartbeat", when_known(outbound.tick_heartbeat))
 

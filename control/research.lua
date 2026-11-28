@@ -13,14 +13,23 @@ local outbound = require("__server-connector-mod__.control.outbound")
 local instance = state.instance
 local main_force = state.main_force
 
--- A research event, for the manager: which research, and when the game says it happened.
+-- A research event, for the manager: which research, what level it is at, and when the
+-- game says it happened.
+--
+-- The level travels with the event because that is the value the fleet shares: the ledger
+-- keeps the highest any planet has reached and raises the ones behind it. The event is the
+-- fast path; `reconcile` is the one that heals a datagram nobody received.
 local function note_research(kind, name)
     if not name then
         return
     end
+    local technology = main_force().technologies[name]
+    local level = technology and tonumber(technology.level) or nil
+
     state.record_event({
         kind = kind,
         tech = name,
+        level = level,
         tick = game.tick,
     })
 
@@ -31,6 +40,7 @@ local function note_research(kind, name)
         tick = game.tick,
         event = kind,
         tech = name,
+        level = level,
         queue = (function()
             local out = {}
             for _, queued in pairs(main_force().research_queue or {}) do
@@ -123,61 +133,81 @@ local function level_based(technology)
     return tonumber(prototype.max_level or 0) > tonumber(prototype.level or 0)
 end
 
--- Every level-based technology on this server, a page at a time.
---
--- `research_state` pages over the *researched* list, and an infinite research is never in
--- it -- it is advanced, not completed -- so its level was never reported at all. This is
--- the other half of the tree: the levels that only ever grew on the server that earned
--- them, which is how one planet came to sit twenty levels ahead of the rest.
---
--- Paged for the same reason as `research_state`: a hundred names with their levels do not
--- fit one RCON frame, and the list only grows as a save progresses.
-local function research_levels(payload)
+-- Every level-based technology on this server, sorted. Built once and kept in storage:
+-- the tree only grows when a save gains a technology, and a reconcile that re-sorted two
+-- hundred names every second would cost more than the push it makes.
+local function level_names()
     state.ensure_storage()
-    payload = payload or {}
+    local names = storage.level_names
+    if names and #names > 0 then
+        return names
+    end
 
     local force = main_force()
-    local names = {}
+    names = {}
     for name, technology in pairs(force.technologies) do
         if level_based(technology) then
             names[#names + 1] = name
         end
     end
     table.sort(names)
-
-    local total = #names
-    local offset = tonumber(payload.offset) or 0
-    local limit = tonumber(payload.limit) or 64
-    if offset < 0 then offset = 0 end
-    if limit < 1 then limit = 1 end
-
-    local items = {}
-    local count = 0
-    for index = offset + 1, math.min(offset + limit, total) do
-        local name = names[index]
-        local technology = force.technologies[name]
-        items[#items + 1] = {
-            name = name,
-            level = tonumber(technology.level or 0),
-            -- Only a technology this server can actually have raised: a write to a level
-            -- enables it, so a locked one is left alone rather than forced open.
-            ready = (technology.enabled == true or technology.researched == true),
-        }
-        count = count + 1
-    end
-
-    return {
-        instance = instance(),
-        items = items,
-        count = count,
-        total = total,
-        tick = game.tick,
-    }
+    storage.level_names = names
+    return names
 end
 
--- Apply the shared research: technologies to mark done, and where the research
--- in progress stands. The manager sends this, because no server can know what
--- the others have researched.
+-- One technology's level, to the ledger, on a rotation.
+--
+-- The event above is the fast path and it is a datagram: one that is dropped leaves two
+-- planets disagreeing with nothing to notice it. This is the heal. It walks one technology
+-- per call and keeps its index in storage, so the whole tree is covered in about as many
+-- seconds as there are technologies, at the cost of one small push each.
+--
+-- It reports what this server has and lets the ledger decide, because only the ledger holds
+-- the fleet's answer: a planet that is behind is sent the higher value back, and a planet
+-- that is ahead raises the others.
+local function reconcile()
+    if not state.known() then
+        return
+    end
+
+    local names = level_names()
+    if #names == 0 then
+        return
+    end
+
+    local index = tonumber(storage.reconcile_index) or 0
+    if index < 0 or index >= #names then
+        index = 0
+    end
+    storage.reconcile_index = index + 1
+
+    local name = names[index + 1]
+    local force = main_force()
+    local technology = force.technologies[name]
+    if technology == nil then
+        return
+    end
+
+    local current = force.current_research
+
+    outbound.push("research_level", {
+        instance = instance(),
+        tick = game.tick,
+        tech = name,
+        level = tonumber(technology.level) or 0,
+        -- What this planet is researching right now, for the Ledger page. It is this
+        -- server's own business; nothing is written to another planet from it.
+        current = current and current.name or nil,
+        index = index,
+        total = #names,
+    })
+end
+
+-- Apply what the ledger decided: technologies to mark done, and levels to raise.
+--
+-- The research in progress is deliberately *not* written here. Each planet researches
+-- whatever it wants; the fleet shares the levels it has earned, which is the value that
+-- cannot be re-earned, not which bar is currently filling.
 local function apply_research(payload)
     state.ensure_storage()
     payload = payload or {}
@@ -210,51 +240,20 @@ local function apply_research(payload)
     -- Levels, raised and never lowered.
     --
     -- A technology level is work: a planet that spent the science to reach level 39 has
-    -- produced something real, so the fleet takes the highest and a server behind it is
-    -- pulled up. Writing a lower value would delete what the other server earned, which is
-    -- the same rule the shared progress bar follows.
+    -- produced something real, so the ledger keeps the highest and a planet behind it is
+    -- pulled up. Writing a lower value would delete what the other server earned.
     --
     -- A level write also sets the technology's `enabled` flag, so a locked technology is
-    -- skipped rather than forced open: prerequisites are the game's to decide. Paging the
-    -- read means the manager sends a bounded slice per call, so this stays one frame.
+    -- skipped rather than forced open: prerequisites are the game's to decide.
     for name, wanted in pairs(payload.levels or {}) do
         local technology = force.technologies[name]
         local target = math.floor(tonumber(wanted) or 0)
-        -- The same predicate `research_levels` reports as `ready`, because a server that is
-        -- told it can take a write and then refuses it would be written again every poll.
         local open = technology and (technology.enabled == true or technology.researched == true)
         if open and target > 0 and target > (tonumber(technology.level) or 0) then
             local ok = pcall(function() technology.level = target end)
             if ok and tonumber(technology.level) == target then
                 applied = applied + 1
             end
-        end
-    end
-
-    if payload.current then
-        local technology = force.technologies[payload.current]
-        if technology and not technology.researched then
-            -- current_research is read only in 2.1 ("is read only" is the error an
-            -- assignment gets), so a research is started through add_research.
-            --
-            -- add_research puts a technology at the *back of the queue*, so with
-            -- something already running it is only queued behind it and never becomes
-            -- the current research: a planet could never be moved onto the fleet's
-            -- research, and would sit on its own while the manager reported the
-            -- shared bar. Cancelling first is what makes the switch take, and a
-            -- technology the game refuses (its prerequisites unmet) is skipped
-            -- rather than failing the whole sync.
-            if force.current_research ~= technology then
-                pcall(function() force.cancel_current_research() end)
-                pcall(function() force.add_research(technology) end)
-            end
-
-            local progress = tonumber(payload.progress)
-            if progress then
-                force.research_progress = math.max(0, math.min(1, progress))
-            end
-
-            applied = applied + 1
         end
     end
 
@@ -283,7 +282,7 @@ return {
     note_research = note_research,
     current_name = current_name,
     research_state = research_state,
-    research_levels = research_levels,
+    reconcile = reconcile,
     apply_research = apply_research,
     research_all = research_all,
 }
