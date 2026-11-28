@@ -110,6 +110,71 @@ local function research_state(payload)
     }
 end
 
+-- Whether a technology is level-based rather than a one-off unlock.
+--
+-- A finite research is finished at one level and reports it as its maximum. An infinite
+-- one reports a max that is the engine's uint32 ceiling, so the comparison is what tells
+-- the two apart without a hard-coded list of names.
+local function level_based(technology)
+    local prototype = technology.prototype
+    if prototype == nil then
+        return false
+    end
+    return tonumber(prototype.max_level or 0) > tonumber(prototype.level or 0)
+end
+
+-- Every level-based technology on this server, a page at a time.
+--
+-- `research_state` pages over the *researched* list, and an infinite research is never in
+-- it -- it is advanced, not completed -- so its level was never reported at all. This is
+-- the other half of the tree: the levels that only ever grew on the server that earned
+-- them, which is how one planet came to sit twenty levels ahead of the rest.
+--
+-- Paged for the same reason as `research_state`: a hundred names with their levels do not
+-- fit one RCON frame, and the list only grows as a save progresses.
+local function research_levels(payload)
+    state.ensure_storage()
+    payload = payload or {}
+
+    local force = main_force()
+    local names = {}
+    for name, technology in pairs(force.technologies) do
+        if level_based(technology) then
+            names[#names + 1] = name
+        end
+    end
+    table.sort(names)
+
+    local total = #names
+    local offset = tonumber(payload.offset) or 0
+    local limit = tonumber(payload.limit) or 64
+    if offset < 0 then offset = 0 end
+    if limit < 1 then limit = 1 end
+
+    local items = {}
+    local count = 0
+    for index = offset + 1, math.min(offset + limit, total) do
+        local name = names[index]
+        local technology = force.technologies[name]
+        items[#items + 1] = {
+            name = name,
+            level = tonumber(technology.level or 0),
+            -- Only a technology this server can actually have raised: a write to a level
+            -- enables it, so a locked one is left alone rather than forced open.
+            ready = (technology.enabled == true or technology.researched == true),
+        }
+        count = count + 1
+    end
+
+    return {
+        instance = instance(),
+        items = items,
+        count = count,
+        total = total,
+        tick = game.tick,
+    }
+end
+
 -- Apply the shared research: technologies to mark done, and where the research
 -- in progress stands. The manager sends this, because no server can know what
 -- the others have researched.
@@ -137,6 +202,27 @@ local function apply_research(payload)
             -- Counted only when it took. Reporting a change the game refused is how
             -- the manager comes to believe a server has something it does not.
             if technology.researched then
+                applied = applied + 1
+            end
+        end
+    end
+
+    -- Levels, raised and never lowered.
+    --
+    -- A technology level is work: a planet that spent the science to reach level 39 has
+    -- produced something real, so the fleet takes the highest and a server behind it is
+    -- pulled up. Writing a lower value would delete what the other server earned, which is
+    -- the same rule the shared progress bar follows.
+    --
+    -- A level write also sets the technology's `enabled` flag, so a locked technology is
+    -- skipped rather than forced open: prerequisites are the game's to decide. Paging the
+    -- read means the manager sends a bounded slice per call, so this stays one frame.
+    for name, wanted in pairs(payload.levels or {}) do
+        local technology = force.technologies[name]
+        local target = math.floor(tonumber(wanted) or 0)
+        if technology and target > 0 and technology.enabled and target > (tonumber(technology.level) or 0) then
+            local ok = pcall(function() technology.level = target end)
+            if ok and tonumber(technology.level) == target then
                 applied = applied + 1
             end
         end
@@ -194,6 +280,7 @@ return {
     note_research = note_research,
     current_name = current_name,
     research_state = research_state,
+    research_levels = research_levels,
     apply_research = apply_research,
     research_all = research_all,
 }

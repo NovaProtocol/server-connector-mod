@@ -232,6 +232,11 @@ local calls = {
     -- One page of this server's researched technologies (research.research_state).
     research_state = research.research_state,
 
+    -- One page of this server's level-based technologies and their levels
+    -- (research.research_levels). Separate from research_state, which never carries a
+    -- technology that is advanced rather than finished.
+    research_levels = research.research_levels,
+
     -- Apply the shared tech tree (research.apply_research).
     apply_research = research.apply_research,
 
