@@ -220,7 +220,10 @@ local function apply_research(payload)
     for name, wanted in pairs(payload.levels or {}) do
         local technology = force.technologies[name]
         local target = math.floor(tonumber(wanted) or 0)
-        if technology and target > 0 and technology.enabled and target > (tonumber(technology.level) or 0) then
+        -- The same predicate `research_levels` reports as `ready`, because a server that is
+        -- told it can take a write and then refuses it would be written again every poll.
+        local open = technology and (technology.enabled == true or technology.researched == true)
+        if open and target > 0 and target > (tonumber(technology.level) or 0) then
             local ok = pcall(function() technology.level = target end)
             if ok and tonumber(technology.level) == target then
                 applied = applied + 1
