@@ -58,7 +58,8 @@ into the chat. The manager talks to this mod through `udp-net` instead.
 | `set_server_status(id, online, players)` | Updates only those live fields on one existing entry, then refreshes open server windows. Unknown ids return `false`. |
 | `set_body_location(name, id)` | Tells this server where a player's body is. `nil` or this instance means "here". Reports `destroyed_character` when it removed one here. |
 | `research_state({offset, limit})` | One page of this server's researched technologies, with the total. |
-| `apply_research({researched})` or `{current, progress}` | Marks technologies done, and sets where the shared research stands. |
+| `research_levels({offset, limit})` | One page of this server's level-based technologies: each technology's level, and whether this server can take a write for it. An infinite research is advanced rather than finished, so it is never in `research_state` and its level is only here. |
+| `apply_research({researched})`, `{levels}` or `{current, progress}` | Marks technologies done, raises technology levels, and sets where the shared research stands. A level is raised and never lowered, and one this server has not unlocked is skipped rather than forced open. |
 | `drain_events()` | Everything the game has told this mod since the last drain. |
 | `set_paused(paused)` | Holds the game still, or lets it run. |
 | `set_speed(speed)` | Sets the world's speed, and keeps it for a restart. |
